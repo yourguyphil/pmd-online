@@ -1,4 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
+import { heroNature, type NatureProfile, type NatureRosterEntry } from '../../../../shared/lib/save-repair/hero-nature';
 import { buildGameOverview } from './game-overview';
 import type { OverviewSection } from './game-overview';
 import { TranslationService } from '@singularity/ngx-utils';
@@ -276,7 +277,8 @@ export class StoryDevService {
 
     /** A quest's title, for the banner and the strips. */
     questTitle(questId: string): string {
-        return getStoryQuest(questId)?.title ?? questId;
+        const quest = getStoryQuest(questId);
+        return quest ? String(this.trans.instant(quest.titleKey)) : questId;
     }
 
     // ─── what there is ───
@@ -487,13 +489,13 @@ export class StoryDevService {
                 level: recommendedLevel(highest + 1),
                 rankTier: base.chain.rankTier,
                 at: { quest: questId },
-                writeLabel: start ? `Starting quest "${quest.title}"` : `Setting progress to just before quest "${quest.title}"`,
-                changeLabel: `quest "${quest.title}"`,
+                writeLabel: start ? `Starting quest "${this.questTitle(quest.id)}"` : `Setting progress to just before quest "${this.questTitle(quest.id)}"`,
+                changeLabel: `quest "${this.questTitle(quest.id)}"`,
                 afterWrite: start ? () => this.acceptQuest(quest) : undefined,
-                travel: start ? { label: `Reading the intro of "${quest.title}", then into ${dungeon} 1F`, go: () => this.travelIntoQuest(quest) } : null,
+                travel: start ? { label: `Reading the intro of "${this.questTitle(quest.id)}", then into ${dungeon} 1F`, go: () => this.travelIntoQuest(quest) } : null,
                 arrival: () => ({
                     canFire: true,
-                    text: `On floor 1 of ${dungeon}: "${quest.title}" is accepted (${quest.mission.type} on floor ${quest.mission.targetFloor}). Its outro plays when the reward is claimed at the board.`,
+                    text: `On floor 1 of ${dungeon}: "${this.questTitle(quest.id)}" is accepted (${quest.mission.type} on floor ${quest.mission.targetFloor}). Its outro plays when the reward is claimed at the board.`,
                 }),
             });
         this.lastJump = run;
@@ -759,7 +761,8 @@ export class StoryDevService {
         if (!blob?.profile || !Array.isArray(blob.roster)) return DEFAULT_STAGE_TEAM;
         const species = (id: unknown) => blob.roster!.find(entry => entry.id === id)?.species;
         return {
-            nature: blob.profile.quizNature || DEFAULT_STAGE_TEAM.nature,
+            // The HERO's nature, never the latest retake's (`hero-nature.ts`).
+            nature: heroNature(blob.profile, blob.roster) ?? DEFAULT_STAGE_TEAM.nature,
             leader: species(blob.profile.heroRosterId) ?? DEFAULT_STAGE_TEAM.leader,
             partner: species(blob.profile.partnerRosterId) ?? DEFAULT_STAGE_TEAM.partner,
             teamName: blob.profile.teamName || DEFAULT_STAGE_TEAM.teamName,
@@ -951,8 +954,8 @@ export class StoryDevService {
 }
 
 interface SaveBlobSlice {
-    profile?: { quizNature?: string; heroRosterId?: string; partnerRosterId?: string; teamName?: string };
-    roster?: { id: string; species: string }[];
+    profile?: NatureProfile & { heroRosterId?: string; partnerRosterId?: string; teamName?: string };
+    roster?: NatureRosterEntry[];
 }
 
 function bossSpecies(dungeonId: string): string {

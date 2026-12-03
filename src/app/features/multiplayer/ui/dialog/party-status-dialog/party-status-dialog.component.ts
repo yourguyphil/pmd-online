@@ -1,3 +1,4 @@
+import { statusNameKey } from '../../../../../shared/lib/status/status-name-key';
 import { ChangeDetectionStrategy, Component, computed, effect, inject, signal } from '@angular/core';
 import { DIALOG_DATA } from '@angular/cdk/dialog';
 import { DOCUMENT } from '@angular/common';
@@ -76,6 +77,11 @@ let nextDialogId = 0;
  * read-only, from what presence already carries. A held item is not on the
  * wire (presence has no field for it), so the screen does not pretend to
  * know one; adding it is a protocol change.
+ *
+ * Players see it as **Reports & Connection** (owner 2026-12-02; "Co-op
+ * Party" before): its title, its accessible name and the town menu's row
+ * and the Play Together button that open it, because outside a party it is
+ * the Connection diagnostics and Send a report.
  *
  * Reachable from the town Tab menu, the dungeon ground menu, the dungeon
  * party rail and the Play Together dialog — one opener (`openPartyStatus`)
@@ -605,11 +611,11 @@ export class PartyStatusDialogComponent {
         });
     }
 
-    /** Names come from the status registry, like every other status label. */
+    /** Glyphs come from the status registry; names from `dungeon.status.name.*`. */
     protected conditionsText(row: PartyStatusRow): string {
         if (row.statuses.length === 0) return this.t('story.party.status.conditions-none');
         const list = row.statuses
-            .map(type => `${STATUS_META[type].glyph} ${STATUS_META[type].label}`)
+            .map(type => `${STATUS_META[type].glyph} ${this.t(statusNameKey(type))}`)
             .join(', ');
         return this.t('story.party.status.conditions', { list });
     }

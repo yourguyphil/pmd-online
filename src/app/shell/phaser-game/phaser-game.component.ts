@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { LibGamepadButton } from '@singularity/ngx-ui';
 import { SparArenaEntryService } from '../../features/multiplayer/services/spar-arena-entry.service';
 import { PartyInviteService } from '../../features/multiplayer/services/party-invite.service';
+import { WorldRestartNoticeService } from '../../features/multiplayer/services/world-restart-notice.service';
 import { TradePromptService } from '../../features/multiplayer/services/trade-prompt.service';
 import { PartyRejoinService } from '../../features/multiplayer/services/party-rejoin.service';
 import { PartyLinkHealthService } from '../../features/multiplayer/services/party-link-health.service';
@@ -41,7 +42,8 @@ import { InjectableService } from '../../core/services/injectable/injectable.ser
 import { TranslationService } from '@singularity/ngx-utils';
 import { AssetService } from '../../core/services/asset.service';
 import { AudioSettingsService } from '../../core/services/audio-settings/audio-settings.service';
-import { UiSettingsService } from '../../core/services/ui-settings/ui-settings.service';
+import { touchDeckShown, UiSettingsService } from '../../core/services/ui-settings/ui-settings.service';
+import { InputDeviceService } from '../../core/services/input/input-device.service';
 import { TouchDeviceService } from '../../core/services/touch-device/touch-device.service';
 import {
     GAME_HEIGHT,
@@ -114,6 +116,7 @@ import {
     type RenderFailure,
     type ShaderFailure,
 } from './webgl-support';
+import { framebufferFailureReport, guardFramebuffers, type FramebufferFailure } from './webgl-framebuffer-guard';
 import { webglRendererName } from '../../shared/lib/rendering/software-renderer';
 
 @Component({
@@ -153,6 +156,7 @@ import { webglRendererName } from '../../shared/lib/rendering/software-renderer'
     changeDetection: ChangeDetectionStrategy.OnPush,
     host: {
         '[class.portrait-fill]': 'portraitFill()',
+        '[class.touch-deck-hidden]': 'touchDevice.isTouchDevice() && !touchDeck()',
     },
 })
 export class PhaserGameComponent implements OnInit, AfterViewInit, OnDestroy {
@@ -171,6 +175,7 @@ export class PhaserGameComponent implements OnInit, AfterViewInit, OnDestroy {
     private readonly assetService = inject(AssetService);
     private readonly audioSettings = inject(AudioSettingsService);
     private readonly uiSettings = inject(UiSettingsService);
+    private readonly inputDevice = inject(InputDeviceService);
     private readonly titleVideo = inject(TitleVideoService);
     private readonly crashReports = inject(CrashReportService);
     private readonly inputBindings = inject(InputBindingsService);
@@ -227,6 +232,15 @@ export class PhaserGameComponent implements OnInit, AfterViewInit, OnDestroy {
      * window's (`NARROW_PORTRAIT_QUERY`), so a desktop window wider than a
      * phone and a phone on its side never notice it.
      */
+    /**
+     * The touch deck is up: a touch screen, and Settings → Controls says so
+     * (`touchDeckShown`: Always, or Auto while the last input was a touch).
+     */
+    protected readonly touchDeck = computed(() =>
+        this.touchDevice.isTouchDevice()
+        && touchDeckShown(this.uiSettings.onScreenControls(), this.inputDevice.isTouch()),
+    );
+
     protected readonly portraitFill = computed(() =>
         PORTRAIT_FILL_SCENES.has(this.sceneService.currentScene()?.scene.key ?? ''),
     );
@@ -298,6 +312,8 @@ export class PhaserGameComponent implements OnInit, AfterViewInit, OnDestroy {
         // The same for Zosma's party invites (doc 50 §7a.2): one can land
         // before this client has opened the world roster that sends them.
         inject(PartyInviteService).start();
+        // And Zosma's restart notice: the relay can say it at any moment in town.
+        inject(WorldRestartNoticeService).start();
         // And for a party member's trade request (doc 54 §6.2). Starting it
         // also makes the trade session's boot call, which rolls the trade
         // ledger forward before gameplay can move a bag stack (TR-2, TR-4).
@@ -430,8 +446,11 @@ export class PhaserGameComponent implements OnInit, AfterViewInit, OnDestroy {
     private releaseSfxGuard?: () => void;
     private releaseTextureGuard?: () => void;
     private releaseShaderGuard?: () => void;
+    private releaseFramebufferGuard?: () => void;
     /** Shader failures already reported this page (`shaderFailureReport`). */
     private readonly shaderFailuresReported = new Set<string>();
+    /** Framebuffer failures already reported this page (`framebufferFailureReport`). */
+    private readonly framebufferFailuresReported = new Set<string>();
     private readonly cancelDungeonWarmup: () => void;
     private readonly cancelCosmeticFit: () => void;
 
@@ -443,6 +462,7 @@ export class PhaserGameComponent implements OnInit, AfterViewInit, OnDestroy {
         this.releaseGameHooks();
         this.releaseTextureGuard?.();
         this.releaseShaderGuard?.();
+        this.releaseFramebufferGuard?.();
         clearTimeout(this.resizeDebounce);
     }
 
@@ -576,6 +596,29 @@ export class PhaserGameComponent implements OnInit, AfterViewInit, OnDestroy {
         if (report) this.crashReports.captureDegradation(report.where, report.message, report.tags);
     }
 
+    /**
+     * A framebuffer Phaser could not build (`guardFramebuffers`,
+     * PMD-ONLINE-2W). On a lost context it is rebuilt when the context comes
+     * back: reported once, nothing else. On a live one the GPU cannot draw
+     * into a texture: while Phaser is still booting, the page with "Play with
+     * simple graphics"; once it is running, that one target is drawn without
+     * and reported once, and the player plays on.
+     */
+    private onFramebufferFailed(game: Phaser.Game, failure: FramebufferFailure): void {
+        if (game !== this.game) return;
+        if (!failure.contextLost && !game.isRunning) {
+            this.showRenderFailure({ reason: 'no-webgl', stage: 'framebuffer', error: failure.error });
+            return;
+        }
+        const gl = (game.renderer as { gl?: WebGLRenderingContext | null } | null)?.gl;
+        const report = framebufferFailureReport(
+            failure,
+            failure.contextLost ? null : webglRendererName(gl),
+            this.framebufferFailuresReported,
+        );
+        if (report) this.crashReports.captureDegradation(report.where, report.message, report.tags);
+    }
+
     private startGame(type: number): void {
         // The front door, in the order it happens (doc 40): Boot → Preloader
         // → Intro → Title → MainMenu. Every one of them is DI-constructed so
@@ -601,6 +644,18 @@ export class PhaserGameComponent implements OnInit, AfterViewInit, OnDestroy {
         // context the browser just took away) is drawn without, reported
         // once, instead of a throw that stops the loop (PMD-ONLINE-27)
         this.releaseShaderGuard = guardShaderPrograms(game.renderer, failure => this.onShaderFailed(game, failure));
+        // …and a framebuffer it cannot build (a filter or render texture made
+        // while the context is lost, or a GPU that will not draw into a
+        // texture) no longer throws out of the scene that asked for it
+        // (PMD-ONLINE-2W). Kept, like the two above, until the component goes:
+        // a game stopped mid-boot can still be asked for one.
+        if (type === Phaser.WEBGL) {
+            this.releaseFramebufferGuard = guardFramebuffers(
+                Phaser.Renderer?.WebGL?.Wrappers?.WebGLFramebufferWrapper?.prototype,
+                game.renderer,
+                failure => this.onFramebufferFailed(game, failure),
+            );
+        }
         // The walker's keys (SPACE, arrows, WASD) are captured window-wide
         // the moment a scene builds its player; scope the preventDefault so
         // a focused control keeps its own keyboard behaviour (2.1.1)
